@@ -1,0 +1,11 @@
+$env:DB_USER = "app"
+$env:DB_PASS = "prueba"
+$env:DB_HOST = "127.0.0.1"
+$env:DB_PORT = "3306"
+$env:DB_NAME = "tickets_rc"
+$env:PUERTO = "8080"
+$env:JWT_SECRETO = "cambia_esto_por_algo_largo_y_unico"
+$env:ALMACEN_DIR = "C:\ruta\a\almacen"
+$env:ADMIN_USUARIO = "admin"
+$env:ADMIN_PASSWORD = "admin1234"
+go run .
