@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -107,7 +108,7 @@ func (s *sqlDB) cambiarActivoUsuario(id int64, activo bool) error {
 }
 
 func (s *sqlDB) listarOficialias() ([]Oficialia, error) {
-	filas, err := s.db.Query(`SELECT id, nombre, activo, creado_en FROM oficialias ORDER BY nombre`)
+	filas, err := s.db.Query(`SELECT id, nombre, COALESCE(numero,''), COALESCE(telefono,''), COALESCE(correo,''), COALESCE(nombre_oficial,''), activo, creado_en FROM oficialias ORDER BY nombre`)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +116,7 @@ func (s *sqlDB) listarOficialias() ([]Oficialia, error) {
 	oficialias := []Oficialia{}
 	for filas.Next() {
 		var o Oficialia
-		if err := filas.Scan(&o.ID, &o.Nombre, &o.Activo, &o.CreadoEn); err != nil {
+		if err := filas.Scan(&o.ID, &o.Nombre, &o.Numero, &o.Telefono, &o.Correo, &o.NombreOficial, &o.Activo, &o.CreadoEn); err != nil {
 			return nil, err
 		}
 		oficialias = append(oficialias, o)
@@ -133,8 +134,8 @@ func (s *sqlDB) crearOficialia(nombre string) (int64, error) {
 
 func (s *sqlDB) oficialiaPorID(id int64) (Oficialia, error) {
 	var o Oficialia
-	err := s.db.QueryRow(`SELECT id, nombre, activo, creado_en FROM oficialias WHERE id = ?`, id).
-		Scan(&o.ID, &o.Nombre, &o.Activo, &o.CreadoEn)
+	err := s.db.QueryRow(`SELECT id, nombre, COALESCE(numero,''), COALESCE(telefono,''), COALESCE(correo,''), COALESCE(nombre_oficial,''), activo, creado_en FROM oficialias WHERE id = ?`, id).
+		Scan(&o.ID, &o.Nombre, &o.Numero, &o.Telefono, &o.Correo, &o.NombreOficial, &o.Activo, &o.CreadoEn)
 	return o, err
 }
 
@@ -150,26 +151,57 @@ func (s *sqlDB) listarTipos() ([]TipoTramite, error) {
 		if err := filas.Scan(&t.ID, &t.Clave, &t.Nombre, &t.Activo); err != nil {
 			return nil, err
 		}
+		t.CadenasRequeridas = cadenasDeClave(t.Clave)
+		if m, ok := metaDeClave(t.Clave); ok {
+			t.Categoria = m.Categoria
+			t.Area = m.Area
+			t.AsuntoSugerido = m.Asunto
+			t.Requisitos = m.Requisitos
+		} else {
+			t.Area = "normal"
+			t.Requisitos = []string{}
+		}
 		tipos = append(tipos, t)
 	}
-	return tipos, filas.Err()
+	if err := filas.Err(); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(tipos, func(i, j int) bool {
+		oi, iok := ordenPorClave[tipos[i].Clave]
+		oj, jok := ordenPorClave[tipos[j].Clave]
+		if iok && jok {
+			return oi < oj
+		}
+		if iok != jok {
+			return iok
+		}
+		return tipos[i].Nombre < tipos[j].Nombre
+	})
+	return tipos, nil
 }
 
 const selectTicket = `
-SELECT t.id, t.folio, t.tipo_id, tt.nombre, t.asunto, t.descripcion, t.estado,
+SELECT t.id, t.folio, t.tipo_id, tt.nombre, tt.clave, t.asunto,
+       COALESCE(t.cadena1, ''), COALESCE(t.cadena2, ''), t.estado,
        t.creado_por, u.nombre, t.oficialia_id, COALESCE(o.nombre, ''),
+       t.asignado_a, COALESCE(asig.nombre, ''),
+       t.area, COALESCE(t.curp, ''),
        t.creado_en, t.actualizado_en,
        (SELECT COUNT(*) FROM archivos a WHERE a.ticket_id = t.id) AS total_archivos
 FROM tickets t
 JOIN tipos_tramite tt ON tt.id = t.tipo_id
 JOIN usuarios u ON u.id = t.creado_por
-LEFT JOIN oficialias o ON o.id = t.oficialia_id`
+LEFT JOIN oficialias o ON o.id = t.oficialia_id
+LEFT JOIN usuarios asig ON asig.id = t.asignado_a`
 
 func escanearTicket(sc interface{ Scan(...interface{}) error }) (Ticket, error) {
 	var t Ticket
-	var ofID sql.NullInt64
-	err := sc.Scan(&t.ID, &t.Folio, &t.TipoID, &t.TipoNombre, &t.Asunto, &t.Descripcion,
-		&t.Estado, &t.CreadoPorID, &t.CreadoPorNombre, &ofID, &t.OficialiaNombre,
+	var clave string
+	var ofID, asigID sql.NullInt64
+	err := sc.Scan(&t.ID, &t.Folio, &t.TipoID, &t.TipoNombre, &clave, &t.Asunto,
+		&t.Cadena1, &t.Cadena2, &t.Estado, &t.CreadoPorID, &t.CreadoPorNombre,
+		&ofID, &t.OficialiaNombre, &asigID, &t.AsignadoNombre,
+		&t.Area, &t.Curp,
 		&t.CreadoEn, &t.ActualizadoEn, &t.TotalArchivos)
 	if err != nil {
 		return t, err
@@ -178,16 +210,21 @@ func escanearTicket(sc interface{ Scan(...interface{}) error }) (Ticket, error) 
 		v := ofID.Int64
 		t.OficialiaID = &v
 	}
+	if asigID.Valid {
+		v := asigID.Int64
+		t.AsignadoA = &v
+	}
+	t.CadenasRequeridas = cadenasDeClave(clave)
 	return t, nil
 }
 
-func (s *sqlDB) listarTickets(q string, tipoID int64, estado string, oficialiaID, creadoPorID int64, pagina, porPagina int) ([]Ticket, int, error) {
-	condiciones := []string{}
-	args := []interface{}{}
+func (s *sqlDB) listarTickets(area, q string, tipoID int64, estado string, oficialiaID, creadoPorID int64, pagina, porPagina int) ([]Ticket, int, error) {
+	condiciones := []string{"t.area = ?"}
+	args := []interface{}{area}
 	if q != "" {
-		condiciones = append(condiciones, "(t.folio LIKE ? OR t.asunto LIKE ?)")
+		condiciones = append(condiciones, "(t.folio LIKE ? OR t.asunto LIKE ? OR t.curp LIKE ?)")
 		like := "%" + q + "%"
-		args = append(args, like, like)
+		args = append(args, like, like, like)
 	}
 	if tipoID > 0 {
 		condiciones = append(condiciones, "t.tipo_id = ?")
@@ -205,10 +242,7 @@ func (s *sqlDB) listarTickets(q string, tipoID int64, estado string, oficialiaID
 		condiciones = append(condiciones, "t.creado_por = ?")
 		args = append(args, creadoPorID)
 	}
-	where := ""
-	if len(condiciones) > 0 {
-		where = " WHERE " + strings.Join(condiciones, " AND ")
-	}
+	where := " WHERE " + strings.Join(condiciones, " AND ")
 
 	var total int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM tickets t`+where, args...).Scan(&total); err != nil {
@@ -299,15 +333,15 @@ func (s *sqlDB) rutaArchivo(ticketID, archivoID int64) (string, string, string, 
 	return ruta, nombre, mime, err
 }
 
-func (s *sqlDB) crearTicket(tipoID int64, asunto, descripcion string, creadoPor int64, oficialiaID *int64) (int64, error) {
+func (s *sqlDB) crearTicket(tipoID int64, asunto string, cadena1, cadena2 *string, creadoPor int64, oficialiaID *int64) (int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	res, err := tx.Exec(
-		`INSERT INTO tickets (folio, tipo_id, asunto, descripcion, creado_por, oficialia_id)
-		 VALUES ('', ?, ?, ?, ?, ?)`,
-		tipoID, asunto, descripcion, creadoPor, oficialiaID,
+		`INSERT INTO tickets (folio, tipo_id, asunto, cadena1, cadena2, creado_por, oficialia_id)
+		 VALUES ('', ?, ?, ?, ?, ?, ?)`,
+		tipoID, asunto, cadena1, cadena2, creadoPor, oficialiaID,
 	)
 	if err != nil {
 		tx.Rollback()
@@ -356,14 +390,148 @@ func (s *sqlDB) registrarBitacora(ticketID, usuarioID int64, accion, detalle str
 	return err
 }
 
-func (s *sqlDB) actualizarTicketTexto(id int64, asunto, descripcion string) error {
-	_, err := s.db.Exec(`UPDATE tickets SET asunto = ?, descripcion = ? WHERE id = ?`, asunto, descripcion, id)
+func (s *sqlDB) actualizarTicketTexto(id int64, asunto string, cadena1, cadena2 *string) error {
+	_, err := s.db.Exec(`UPDATE tickets SET asunto = ?, cadena1 = ?, cadena2 = ? WHERE id = ?`, asunto, cadena1, cadena2, id)
 	return err
+}
+
+func (s *sqlDB) claveTipo(tipoID int64) (string, error) {
+	var clave string
+	err := s.db.QueryRow(`SELECT clave FROM tipos_tramite WHERE id = ?`, tipoID).Scan(&clave)
+	return clave, err
+}
+
+func (s *sqlDB) tipoInfo(tipoID int64) (string, string, error) {
+	var clave, nombre string
+	err := s.db.QueryRow(`SELECT clave, nombre FROM tipos_tramite WHERE id = ?`, tipoID).Scan(&clave, &nombre)
+	return clave, nombre, err
 }
 
 func (s *sqlDB) eliminarArchivoRow(ticketID, archivoID int64) error {
 	_, err := s.db.Exec(`DELETE FROM archivos WHERE id = ? AND ticket_id = ?`, archivoID, ticketID)
 	return err
+}
+
+func (s *sqlDB) asignarTicket(ticketID int64, asignadoA *int64) error {
+	_, err := s.db.Exec(`UPDATE tickets SET asignado_a = ? WHERE id = ?`, asignadoA, ticketID)
+	return err
+}
+
+func (s *sqlDB) listarComentarios(ticketID int64) ([]Comentario, error) {
+	filas, err := s.db.Query(
+		`SELECT c.id, c.ticket_id, c.usuario_id, u.nombre, u.rol, c.cuerpo, c.creado_en
+		 FROM comentarios c JOIN usuarios u ON u.id = c.usuario_id
+		 WHERE c.ticket_id = ? ORDER BY c.creado_en`, ticketID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer filas.Close()
+	comentarios := []Comentario{}
+	for filas.Next() {
+		var c Comentario
+		if err := filas.Scan(&c.ID, &c.TicketID, &c.UsuarioID, &c.UsuarioNombre, &c.UsuarioRol, &c.Cuerpo, &c.CreadoEn); err != nil {
+			return nil, err
+		}
+		comentarios = append(comentarios, c)
+	}
+	return comentarios, filas.Err()
+}
+
+func (s *sqlDB) crearComentario(ticketID, usuarioID int64, cuerpo string) error {
+	_, err := s.db.Exec(
+		`INSERT INTO comentarios (ticket_id, usuario_id, cuerpo) VALUES (?, ?, ?)`,
+		ticketID, usuarioID, cuerpo,
+	)
+	return err
+}
+
+func (s *sqlDB) tipoCurpID() (int64, error) {
+	var id int64
+	err := s.db.QueryRow(`SELECT id FROM tipos_tramite WHERE clave = 'curp'`).Scan(&id)
+	return id, err
+}
+
+func (s *sqlDB) crearCurp(tipoID int64, asunto, curp string, creadoPor int64, oficialiaID *int64) (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(
+		`INSERT INTO tickets (folio, tipo_id, asunto, area, curp, creado_por, oficialia_id)
+		 VALUES ('', ?, ?, 'curp', ?, ?, ?)`,
+		tipoID, asunto, curp, creadoPor, oficialiaID,
+	)
+	if err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+	folio := fmt.Sprintf("CURP-%d-%06d", time.Now().Year(), id)
+	if _, err := tx.Exec(`UPDATE tickets SET folio = ? WHERE id = ?`, folio, id); err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+func (s *sqlDB) registrarEliminacion(ticketID int64, folio, tipoNombre, area string, eliminadoPor int64, eliminadoPorNombre, motivo string) error {
+	_, err := s.db.Exec(
+		`INSERT INTO eliminaciones (ticket_id, folio, tipo_nombre, area, eliminado_por, eliminado_por_nombre, motivo)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		ticketID, folio, tipoNombre, area, eliminadoPor, eliminadoPorNombre, motivo,
+	)
+	return err
+}
+
+func (s *sqlDB) listarEliminaciones(q string, pagina, porPagina int) ([]Eliminacion, int, error) {
+	where := ""
+	args := []interface{}{}
+	if q != "" {
+		where = " WHERE (folio LIKE ? OR tipo_nombre LIKE ? OR eliminado_por_nombre LIKE ? OR motivo LIKE ?)"
+		like := "%" + q + "%"
+		args = append(args, like, like, like, like)
+	}
+
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM eliminaciones`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	if porPagina <= 0 {
+		porPagina = 20
+	}
+	if pagina <= 0 {
+		pagina = 1
+	}
+	offset := (pagina - 1) * porPagina
+
+	consulta := `SELECT id, ticket_id, folio, tipo_nombre, area, eliminado_por_nombre, motivo, creado_en
+	             FROM eliminaciones` + where + ` ORDER BY creado_en DESC LIMIT ? OFFSET ?`
+	args = append(args, porPagina, offset)
+
+	filas, err := s.db.Query(consulta, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer filas.Close()
+
+	items := []Eliminacion{}
+	for filas.Next() {
+		var e Eliminacion
+		if err := filas.Scan(&e.ID, &e.TicketID, &e.Folio, &e.TipoNombre, &e.Area, &e.EliminadoPorNombre, &e.Motivo, &e.CreadoEn); err != nil {
+			return nil, 0, err
+		}
+		items = append(items, e)
+	}
+	return items, total, filas.Err()
 }
 
 func (s *sqlDB) eliminarTicket(id int64) error {

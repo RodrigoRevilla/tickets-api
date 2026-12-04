@@ -26,27 +26,38 @@ type Usuario struct {
 }
 
 type TipoTramite struct {
-	ID     int64  `json:"id"`
-	Clave  string `json:"clave"`
-	Nombre string `json:"nombre"`
-	Activo bool   `json:"activo"`
+	ID                int64    `json:"id"`
+	Clave             string   `json:"clave"`
+	Nombre            string   `json:"nombre"`
+	Activo            bool     `json:"activo"`
+	CadenasRequeridas int      `json:"cadenasRequeridas"`
+	Categoria         string   `json:"categoria"`
+	Area              string   `json:"area"`
+	AsuntoSugerido    string   `json:"asuntoSugerido"`
+	Requisitos        []string `json:"requisitos"`
 }
 
 type Ticket struct {
-	ID              int64     `json:"id"`
-	Folio           string    `json:"folio"`
-	TipoID          int64     `json:"tipoId"`
-	TipoNombre      string    `json:"tipoNombre"`
-	Asunto          string    `json:"asunto"`
-	Descripcion     string    `json:"descripcion"`
-	Estado          string    `json:"estado"`
-	CreadoPorID     int64     `json:"creadoPorId"`
-	CreadoPorNombre string    `json:"creadoPorNombre"`
-	OficialiaID     *int64    `json:"oficialiaId"`
-	OficialiaNombre string    `json:"oficialiaNombre"`
-	CreadoEn        time.Time `json:"creadoEn"`
-	ActualizadoEn   time.Time `json:"actualizadoEn"`
-	TotalArchivos   int       `json:"totalArchivos"`
+	ID                int64     `json:"id"`
+	Folio             string    `json:"folio"`
+	TipoID            int64     `json:"tipoId"`
+	TipoNombre        string    `json:"tipoNombre"`
+	Asunto            string    `json:"asunto"`
+	Cadena1           string    `json:"cadena1"`
+	Cadena2           string    `json:"cadena2"`
+	Estado            string    `json:"estado"`
+	CreadoPorID       int64     `json:"creadoPorId"`
+	CreadoPorNombre   string    `json:"creadoPorNombre"`
+	OficialiaID       *int64    `json:"oficialiaId"`
+	OficialiaNombre   string    `json:"oficialiaNombre"`
+	AsignadoA         *int64    `json:"asignadoA"`
+	AsignadoNombre    string    `json:"asignadoNombre"`
+	CadenasRequeridas int       `json:"cadenasRequeridas"`
+	Area              string    `json:"area"`
+	Curp              string    `json:"curp"`
+	CreadoEn          time.Time `json:"creadoEn"`
+	ActualizadoEn     time.Time `json:"actualizadoEn"`
+	TotalArchivos     int       `json:"totalArchivos"`
 }
 
 type Archivo struct {
@@ -68,10 +79,21 @@ type BitacoraEntrada struct {
 	CreadoEn      time.Time `json:"creadoEn"`
 }
 
+type Comentario struct {
+	ID            int64     `json:"id"`
+	TicketID      int64     `json:"ticketId"`
+	UsuarioID     int64     `json:"usuarioId"`
+	UsuarioNombre string    `json:"usuarioNombre"`
+	UsuarioRol    string    `json:"usuarioRol"`
+	Cuerpo        string    `json:"cuerpo"`
+	CreadoEn      time.Time `json:"creadoEn"`
+}
+
 type TicketDetalle struct {
-	Ticket   Ticket            `json:"ticket"`
-	Archivos []Archivo         `json:"archivos"`
-	Bitacora []BitacoraEntrada `json:"bitacora"`
+	Ticket      Ticket            `json:"ticket"`
+	Archivos    []Archivo         `json:"archivos"`
+	Bitacora    []BitacoraEntrada `json:"bitacora"`
+	Comentarios []Comentario      `json:"comentarios"`
 }
 
 type LoginRespuesta struct {
@@ -96,11 +118,27 @@ var estadosValidos = map[string]bool{
 var rolesValidos = map[string]bool{
 	"oficialia": true,
 	"admin":     true,
+	"curp":      true,
+}
+
+type Eliminacion struct {
+	ID                 int64     `json:"id"`
+	TicketID           int64     `json:"ticketId"`
+	Folio              string    `json:"folio"`
+	TipoNombre         string    `json:"tipoNombre"`
+	Area               string    `json:"area"`
+	EliminadoPorNombre string    `json:"eliminadoPorNombre"`
+	Motivo             string    `json:"motivo"`
+	CreadoEn           time.Time `json:"creadoEn"`
 }
 
 type Oficialia struct {
-	ID       int64     `json:"id"`
-	Nombre   string    `json:"nombre"`
-	Activo   bool      `json:"activo"`
-	CreadoEn time.Time `json:"creadoEn"`
+	ID            int64     `json:"id"`
+	Nombre        string    `json:"nombre"`
+	Numero        string    `json:"numero"`
+	Telefono      string    `json:"telefono"`
+	Correo        string    `json:"correo"`
+	NombreOficial string    `json:"nombreOficial"`
+	Activo        bool      `json:"activo"`
+	CreadoEn      time.Time `json:"creadoEn"`
 }

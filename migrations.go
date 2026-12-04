@@ -9,7 +9,11 @@ func migrar(db *sql.DB, cfg Config) error {
 	tablas := []string{
 		`CREATE TABLE IF NOT EXISTS oficialias (
 			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-			nombre VARCHAR(160) NOT NULL,
+			nombre VARCHAR(200) NOT NULL,
+			numero VARCHAR(20) NULL,
+			telefono VARCHAR(120) NULL,
+			correo VARCHAR(300) NULL,
+			nombre_oficial VARCHAR(200) NULL,
 			activo TINYINT(1) NOT NULL DEFAULT 1,
 			creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY (id),
@@ -44,7 +48,11 @@ func migrar(db *sql.DB, cfg Config) error {
 			folio VARCHAR(30) NOT NULL,
 			tipo_id BIGINT UNSIGNED NOT NULL,
 			asunto VARCHAR(200) NOT NULL,
-			descripcion TEXT NOT NULL,
+			descripcion TEXT NULL,
+			cadena1 VARCHAR(40) NULL,
+			cadena2 VARCHAR(40) NULL,
+			area ENUM('normal','curp') NOT NULL DEFAULT 'normal',
+			curp VARCHAR(18) NULL,
 			estado ENUM('abierto','en_revision','en_correccion','cerrado') NOT NULL DEFAULT 'abierto',
 			creado_por BIGINT UNSIGNED NOT NULL,
 			oficialia_id BIGINT UNSIGNED NULL,
@@ -89,6 +97,32 @@ func migrar(db *sql.DB, cfg Config) error {
 			CONSTRAINT fk_bitacora_ticket FOREIGN KEY (ticket_id) REFERENCES tickets (id) ON DELETE CASCADE,
 			CONSTRAINT fk_bitacora_usuario FOREIGN KEY (usuario_id) REFERENCES usuarios (id)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+		`CREATE TABLE IF NOT EXISTS eliminaciones (
+			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			ticket_id BIGINT UNSIGNED NOT NULL,
+			folio VARCHAR(30) NOT NULL,
+			tipo_nombre VARCHAR(160) NOT NULL,
+			area VARCHAR(20) NOT NULL,
+			eliminado_por BIGINT UNSIGNED NOT NULL,
+			eliminado_por_nombre VARCHAR(160) NOT NULL,
+			motivo VARCHAR(500) NOT NULL,
+			creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (id),
+			KEY idx_folio (folio)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+		`CREATE TABLE IF NOT EXISTS comentarios (
+			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			ticket_id BIGINT UNSIGNED NOT NULL,
+			usuario_id BIGINT UNSIGNED NOT NULL,
+			cuerpo VARCHAR(2000) NOT NULL,
+			creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (id),
+			KEY idx_ticket (ticket_id),
+			CONSTRAINT fk_comentario_ticket FOREIGN KEY (ticket_id) REFERENCES tickets (id) ON DELETE CASCADE,
+			CONSTRAINT fk_comentario_usuario FOREIGN KEY (usuario_id) REFERENCES usuarios (id)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	}
 
 	for _, ddl := range tablas {
@@ -98,12 +132,26 @@ func migrar(db *sql.DB, cfg Config) error {
 	}
 
 	incrementales := []string{
+		`ALTER TABLE oficialias MODIFY COLUMN nombre VARCHAR(200) NOT NULL`,
+		`ALTER TABLE oficialias ADD COLUMN IF NOT EXISTS numero VARCHAR(20) NULL`,
+		`ALTER TABLE oficialias ADD COLUMN IF NOT EXISTS telefono VARCHAR(120) NULL`,
+		`ALTER TABLE oficialias ADD COLUMN IF NOT EXISTS correo VARCHAR(300) NULL`,
+		`ALTER TABLE oficialias ADD COLUMN IF NOT EXISTS nombre_oficial VARCHAR(200) NULL`,
 		`ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS debe_cambiar_password TINYINT(1) NOT NULL DEFAULT 0`,
 		`ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS oficialia_id BIGINT UNSIGNED NULL`,
-		`ALTER TABLE usuarios MODIFY COLUMN rol ENUM('operador','oficialia','admin') NOT NULL DEFAULT 'oficialia'`,
+		`ALTER TABLE usuarios MODIFY COLUMN rol ENUM('operador','oficialia','admin','curp') NOT NULL DEFAULT 'oficialia'`,
 		`UPDATE usuarios SET rol = 'oficialia' WHERE rol = 'operador'`,
-		`ALTER TABLE usuarios MODIFY COLUMN rol ENUM('oficialia','admin') NOT NULL DEFAULT 'oficialia'`,
+		`ALTER TABLE usuarios MODIFY COLUMN rol ENUM('oficialia','admin','curp') NOT NULL DEFAULT 'oficialia'`,
 		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS oficialia_id BIGINT UNSIGNED NULL`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS asignado_a BIGINT UNSIGNED NULL`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS cadena1 VARCHAR(40) NULL`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS cadena2 VARCHAR(40) NULL`,
+		`ALTER TABLE tickets MODIFY COLUMN descripcion TEXT NULL`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS area ENUM('normal','curp') NOT NULL DEFAULT 'normal'`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS curp VARCHAR(18) NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_ticket_area ON tickets (area)`,
+		`ALTER TABLE usuarios MODIFY COLUMN rol ENUM('oficialia','admin','curp') NOT NULL DEFAULT 'oficialia'`,
+		`CREATE INDEX IF NOT EXISTS idx_ticket_asignado ON tickets (asignado_a)`,
 		`CREATE INDEX IF NOT EXISTS idx_usuario_oficialia ON usuarios (oficialia_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_ticket_oficialia ON tickets (oficialia_id)`,
 		`UPDATE tickets t JOIN usuarios u ON u.id = t.creado_por
@@ -122,6 +170,9 @@ func migrar(db *sql.DB, cfg Config) error {
 	if err := sembrarTipos(db); err != nil {
 		return err
 	}
+	if err := sembrarOficialias(db); err != nil {
+		return err
+	}
 	if err := sembrarAdmin(db, cfg); err != nil {
 		return err
 	}
@@ -129,22 +180,38 @@ func migrar(db *sql.DB, cfg Config) error {
 }
 
 func sembrarTipos(db *sql.DB) error {
-	tipos := []struct {
-		Clave  string
-		Nombre string
-	}{
-		{"baja_duplicidad", "Bajas por duplicidad"},
-		{"cambio_oficialia", "Cambio de oficialía"},
-		{"cambio_municipio", "Cambio de municipio"},
-		{"exportacion_sid", "Exportación a SID"},
-	}
-	for _, t := range tipos {
-		_, err := db.Exec(
-			`INSERT INTO tipos_tramite (clave, nombre) VALUES (?, ?)
-			 ON DUPLICATE KEY UPDATE nombre = VALUES(nombre)`,
+	activas := make(map[string]bool)
+	for _, t := range catalogoTipos {
+		activas[t.Clave] = true
+		if _, err := db.Exec(
+			`INSERT INTO tipos_tramite (clave, nombre, activo) VALUES (?, ?, 1)
+			 ON DUPLICATE KEY UPDATE nombre = VALUES(nombre), activo = 1`,
 			t.Clave, t.Nombre,
-		)
-		if err != nil {
+		); err != nil {
+			return err
+		}
+	}
+	filas, err := db.Query(`SELECT clave FROM tipos_tramite WHERE activo = 1`)
+	if err != nil {
+		return err
+	}
+	obsoletas := []string{}
+	for filas.Next() {
+		var c string
+		if err := filas.Scan(&c); err != nil {
+			filas.Close()
+			return err
+		}
+		if !activas[c] {
+			obsoletas = append(obsoletas, c)
+		}
+	}
+	filas.Close()
+	if err := filas.Err(); err != nil {
+		return err
+	}
+	for _, c := range obsoletas {
+		if _, err := db.Exec(`UPDATE tipos_tramite SET activo = 0 WHERE clave = ?`, c); err != nil {
 			return err
 		}
 	}

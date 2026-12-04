@@ -20,7 +20,36 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+const maxArchivoMB = 15
+
 var errNoPDF = errors.New("el archivo no es un PDF valido")
+
+func validarCadenas(requeridas int, c1, c2 string) (*string, *string, string) {
+	c1 = strings.TrimSpace(c1)
+	c2 = strings.TrimSpace(c2)
+	switch requeridas {
+	case 0:
+		return nil, nil, ""
+	case 1:
+		if c1 == "" {
+			return nil, nil, "La cadena es obligatoria para este tipo de trámite."
+		}
+		if !cadenaValida(c1) {
+			return nil, nil, fmt.Sprintf("La cadena debe tener exactamente %d dígitos.", longitudCadena)
+		}
+		return &c1, nil, ""
+	case 2:
+		if c1 == "" || c2 == "" {
+			return nil, nil, "Este trámite requiere las dos cadenas."
+		}
+		if !cadenaValida(c1) || !cadenaValida(c2) {
+			return nil, nil, fmt.Sprintf("Cada cadena debe tener exactamente %d dígitos.", longitudCadena)
+		}
+		return &c1, &c2, ""
+	default:
+		return nil, nil, "Configuración de cadenas inválida."
+	}
+}
 
 func (s *Servidor) listarTicketsHandler(w http.ResponseWriter, r *http.Request) {
 	actual := usuarioDeContexto(r)
@@ -45,7 +74,7 @@ func (s *Servidor) listarTicketsHandler(w http.ResponseWriter, r *http.Request) 
 		creadoPorID = actual.ID
 	}
 
-	tickets, total, err := s.db.listarTickets(q, tipoID, estado, oficialiaID, creadoPorID, pagina, porPagina)
+	tickets, total, err := s.db.listarTickets("normal", q, tipoID, estado, oficialiaID, creadoPorID, pagina, porPagina)
 	if err != nil {
 		responderError(w, http.StatusInternalServerError, "error_interno", "No se pudo cargar la lista de tickets.")
 		return
@@ -82,20 +111,41 @@ func (s *Servidor) detalleTicketHandler(w http.ResponseWriter, r *http.Request) 
 		responderError(w, http.StatusInternalServerError, "error_interno", "No se pudo cargar la bitácora.")
 		return
 	}
-	responderOK(w, http.StatusOK, TicketDetalle{Ticket: ticket, Archivos: archivos, Bitacora: bitacora})
+	comentarios, err := s.db.listarComentarios(id)
+	if err != nil {
+		responderError(w, http.StatusInternalServerError, "error_interno", "No se pudieron cargar los comentarios.")
+		return
+	}
+	responderOK(w, http.StatusOK, TicketDetalle{Ticket: ticket, Archivos: archivos, Bitacora: bitacora, Comentarios: comentarios})
 }
 
 func (s *Servidor) crearTicketHandler(w http.ResponseWriter, r *http.Request) {
 	actual := usuarioDeContexto(r)
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	if actual.Rol == "curp" {
+		responderError(w, http.StatusForbidden, "no_permitido", "Tu perfil solo puede registrar trámites de CURP.")
+		return
+	}
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
 		responderError(w, http.StatusBadRequest, "formulario_invalido", "No se pudo leer el formulario.")
 		return
 	}
 	tipoID, _ := strconv.ParseInt(r.FormValue("tipoId"), 10, 64)
-	asunto := strings.TrimSpace(r.FormValue("asunto"))
-	descripcion := strings.TrimSpace(r.FormValue("descripcion"))
-	if tipoID <= 0 || asunto == "" {
-		responderError(w, http.StatusBadRequest, "datos_faltantes", "Tipo de trámite y asunto son obligatorios.")
+	if tipoID <= 0 {
+		responderError(w, http.StatusBadRequest, "datos_faltantes", "El tipo de trámite es obligatorio.")
+		return
+	}
+	clave, asunto, err := s.db.tipoInfo(tipoID)
+	if err != nil {
+		responderError(w, http.StatusBadRequest, "tipo_invalido", "El tipo de trámite no existe.")
+		return
+	}
+	if areaDeClave(clave) != "normal" {
+		responderError(w, http.StatusBadRequest, "tipo_invalido", "Ese trámite no corresponde a esta sección.")
+		return
+	}
+	cadena1, cadena2, msgCad := validarCadenas(cadenasDeClave(clave), r.FormValue("cadena1"), r.FormValue("cadena2"))
+	if msgCad != "" {
+		responderError(w, http.StatusBadRequest, "cadena_invalida", msgCad)
 		return
 	}
 
@@ -104,7 +154,7 @@ func (s *Servidor) crearTicketHandler(w http.ResponseWriter, r *http.Request) {
 		cabeceras = r.MultipartForm.File["archivos"]
 	}
 	if len(cabeceras) == 0 {
-		responderError(w, http.StatusBadRequest, "sin_documentos", "Debes adjuntar al menos un documento PDF.")
+		responderError(w, http.StatusBadRequest, "sin_documentos", "Debes adjuntar un documento PDF.")
 		return
 	}
 	if err := s.validarCabeceras(cabeceras); err != nil {
@@ -112,7 +162,7 @@ func (s *Servidor) crearTicketHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ticketID, err := s.db.crearTicket(tipoID, asunto, descripcion, actual.ID, actual.OficialiaID)
+	ticketID, err := s.db.crearTicket(tipoID, asunto, cadena1, cadena2, actual.ID, actual.OficialiaID)
 	if err != nil {
 		responderError(w, http.StatusInternalServerError, "error_interno", "No se pudo registrar el ticket.")
 		return
@@ -151,7 +201,7 @@ func (s *Servidor) agregarArchivosHandler(w http.ResponseWriter, r *http.Request
 		responderError(w, http.StatusConflict, "oficio_cerrado", "El oficio está cerrado y no puede modificarse.")
 		return
 	}
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
 		responderError(w, http.StatusBadRequest, "formulario_invalido", "No se pudo leer el formulario.")
 		return
 	}
@@ -269,15 +319,34 @@ func (s *Servidor) descargarArchivoHandler(w http.ResponseWriter, r *http.Reques
 	defer f.Close()
 
 	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, nombre))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, nombreDescarga(nombre)))
 	_, _ = io.Copy(w, f)
 }
 
+func nombreDescarga(nombre string) string {
+	limpio := strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return -1
+		}
+		if r == '"' || r == '\\' {
+			return '_'
+		}
+		return r
+	}, nombre)
+	if strings.TrimSpace(limpio) == "" {
+		return "documento.pdf"
+	}
+	return limpio
+}
+
 func (s *Servidor) validarCabeceras(cabeceras []*multipart.FileHeader) error {
-	limite := s.cfg.MaxArchivoMB * 1024 * 1024
+	if len(cabeceras) > 1 {
+		return fmt.Errorf("solo se permite adjuntar un archivo por solicitud")
+	}
+	limite := int64(maxArchivoMB) * 1024 * 1024
 	for _, fh := range cabeceras {
 		if fh.Size > limite {
-			return fmt.Errorf("«%s» supera el límite de %d MB", fh.Filename, s.cfg.MaxArchivoMB)
+			return fmt.Errorf("«%s» pesa más de lo permitido. El máximo es %d MB por archivo.", fh.Filename, maxArchivoMB)
 		}
 		if !strings.HasSuffix(strings.ToLower(fh.Filename), ".pdf") {
 			return fmt.Errorf("«%s» no es un archivo PDF", fh.Filename)
@@ -366,24 +435,28 @@ func (s *Servidor) editarTicketHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var cuerpo struct {
-		Asunto      string `json:"asunto"`
-		Descripcion string `json:"descripcion"`
+		Cadena1 string `json:"cadena1"`
+		Cadena2 string `json:"cadena2"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&cuerpo); err != nil {
 		responderError(w, http.StatusBadRequest, "cuerpo_invalido", "Solicitud mal formada.")
 		return
 	}
-	cuerpo.Asunto = strings.TrimSpace(cuerpo.Asunto)
-	cuerpo.Descripcion = strings.TrimSpace(cuerpo.Descripcion)
-	if cuerpo.Asunto == "" {
-		responderError(w, http.StatusBadRequest, "datos_faltantes", "El asunto es obligatorio.")
+	clave, err := s.db.claveTipo(ticket.TipoID)
+	if err != nil {
+		responderError(w, http.StatusInternalServerError, "error_interno", "No se pudo validar el tipo de trámite.")
 		return
 	}
-	if err := s.db.actualizarTicketTexto(id, cuerpo.Asunto, cuerpo.Descripcion); err != nil {
+	cadena1, cadena2, msgCad := validarCadenas(cadenasDeClave(clave), cuerpo.Cadena1, cuerpo.Cadena2)
+	if msgCad != "" {
+		responderError(w, http.StatusBadRequest, "cadena_invalida", msgCad)
+		return
+	}
+	if err := s.db.actualizarTicketTexto(id, ticket.Asunto, cadena1, cadena2); err != nil {
 		responderError(w, http.StatusInternalServerError, "error_interno", "No se pudo guardar la corrección.")
 		return
 	}
-	_ = s.db.registrarBitacora(id, actual.ID, "Oficio corregido", "Se editaron asunto y/o descripción")
+	_ = s.db.registrarBitacora(id, actual.ID, "Oficio corregido", "Se editó la cadena")
 
 	actualizado, err := s.db.ticketPorID(id)
 	if err != nil {
@@ -429,7 +502,7 @@ func (s *Servidor) reemplazarArchivoHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
 		responderError(w, http.StatusBadRequest, "formulario_invalido", "No se pudo leer el formulario.")
 		return
 	}
@@ -473,9 +546,87 @@ func (s *Servidor) reemplazarArchivoHandler(w http.ResponseWriter, r *http.Reque
 	responderOK(w, http.StatusOK, archivos)
 }
 
+func (s *Servidor) asignarTicketHandler(w http.ResponseWriter, r *http.Request) {
+	actual := usuarioDeContexto(r)
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		responderError(w, http.StatusBadRequest, "id_invalido", "Identificador inválido.")
+		return
+	}
+	ticket, err := s.db.ticketPorID(id)
+	if err == sql.ErrNoRows {
+		responderError(w, http.StatusNotFound, "no_encontrado", "El ticket no existe.")
+		return
+	}
+	if err != nil {
+		responderError(w, http.StatusInternalServerError, "error_interno", "No se pudo cargar el ticket.")
+		return
+	}
+	if ticket.Estado == "cerrado" {
+		responderError(w, http.StatusConflict, "oficio_cerrado", "El oficio está cerrado y no puede modificarse.")
+		return
+	}
+	var cuerpo struct {
+		AsignadoA *int64 `json:"asignadoA"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&cuerpo); err != nil {
+		responderError(w, http.StatusBadRequest, "cuerpo_invalido", "Solicitud mal formada.")
+		return
+	}
+
+	var detalle string
+	if cuerpo.AsignadoA == nil {
+		if ticket.AsignadoA == nil {
+			responderError(w, http.StatusBadRequest, "sin_asignar", "El oficio no está asignado.")
+			return
+		}
+		if *ticket.AsignadoA != actual.ID {
+			responderError(w, http.StatusForbidden, "no_permitido", "Solo quien tomó el oficio puede liberarlo.")
+			return
+		}
+		detalle = "Liberado"
+	} else {
+		destino, err := s.db.usuarioPorID(*cuerpo.AsignadoA)
+		if err != nil || destino.Rol != "admin" || !destino.Activo {
+			responderError(w, http.StatusBadRequest, "asignado_invalido", "El administrador indicado no es válido.")
+			return
+		}
+		if destino.ID == actual.ID {
+			detalle = "Tomado por " + destino.Nombre
+		} else {
+			detalle = "Asignado a " + destino.Nombre
+		}
+	}
+
+	if err := s.db.asignarTicket(id, cuerpo.AsignadoA); err != nil {
+		responderError(w, http.StatusInternalServerError, "error_interno", "No se pudo actualizar la asignación.")
+		return
+	}
+	_ = s.db.registrarBitacora(id, actual.ID, "Asignación", detalle)
+
+	actualizado, err := s.db.ticketPorID(id)
+	if err != nil {
+		responderError(w, http.StatusInternalServerError, "error_interno", "No se pudo recuperar el ticket.")
+		return
+	}
+	responderOK(w, http.StatusOK, actualizado)
+}
+
 func puedeVerTicket(u UsuarioContexto, t Ticket) bool {
+	if t.Area == "curp" {
+		switch u.Rol {
+		case "admin", "curp":
+			return true
+		case "oficialia":
+			return t.CreadoPorID == u.ID
+		}
+		return false
+	}
 	if u.Rol == "admin" {
 		return true
+	}
+	if u.Rol == "curp" {
+		return false
 	}
 	if u.OficialiaID != nil && t.OficialiaID != nil && *u.OficialiaID == *t.OficialiaID {
 		return true

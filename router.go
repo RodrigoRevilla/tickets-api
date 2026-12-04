@@ -14,6 +14,7 @@ func (s *Servidor) rutas() http.Handler {
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(s.cors)
+	r.Use(limitarCuerpo(50 << 20))
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Post("/auth/login", s.login)
@@ -33,11 +34,22 @@ func (s *Servidor) rutas() http.Handler {
 			r.Post("/tickets/{id}/archivos", s.agregarArchivosHandler)
 			r.Put("/tickets/{id}/archivos/{archivoId}", s.reemplazarArchivoHandler)
 			r.Get("/tickets/{id}/archivos/{archivoId}", s.descargarArchivoHandler)
+			r.Get("/tickets/{id}/comentarios", s.listarComentariosHandler)
+			r.Post("/tickets/{id}/comentarios", s.crearComentarioHandler)
+
+			r.Get("/curp", s.listarCurpHandler)
+			r.Post("/curp", s.crearCurpHandler)
+			r.Get("/curp/{id}", s.detalleCurpHandler)
+			r.Get("/curp/{id}/archivos/{archivoId}", s.descargarArchivoHandler)
 
 			r.Group(func(r chi.Router) {
 				r.Use(s.requerirAdmin)
 
 				r.Patch("/tickets/{id}/estado", s.cambiarEstadoHandler)
+				r.Patch("/tickets/{id}/asignacion", s.asignarTicketHandler)
+				r.Delete("/tickets/{id}", s.eliminarTicketHandler)
+				r.Delete("/curp/{id}", s.eliminarTicketHandler)
+				r.Get("/eliminaciones", s.listarEliminacionesHandler)
 
 				r.Get("/oficialias", s.listarOficialiasHandler)
 				r.Post("/oficialias", s.crearOficialiaHandler)
@@ -51,6 +63,15 @@ func (s *Servidor) rutas() http.Handler {
 	})
 
 	return r
+}
+
+func limitarCuerpo(max int64) func(http.Handler) http.Handler {
+	return func(siguiente http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Body = http.MaxBytesReader(w, r.Body, max)
+			siguiente.ServeHTTP(w, r)
+		})
+	}
 }
 
 func (s *Servidor) cors(siguiente http.Handler) http.Handler {
