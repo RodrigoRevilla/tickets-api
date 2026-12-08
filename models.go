@@ -61,6 +61,7 @@ type Ticket struct {
 	Recepcion         string     `json:"recepcion"`
 	RecibidoEn        *time.Time `json:"recibidoEn"`
 	RecibidoPorNombre string     `json:"recibidoPorNombre"`
+	MotivoCorreccion  string     `json:"motivoCorreccion"`
 }
 
 type GrupoEntrega struct {

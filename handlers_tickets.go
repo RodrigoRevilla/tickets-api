@@ -268,13 +268,26 @@ func (s *Servidor) cambiarEstadoHandler(w http.ResponseWriter, r *http.Request) 
 		responderError(w, http.StatusConflict, "oficio_cerrado", "El oficio está cerrado y no puede modificarse.")
 		return
 	}
-	if err := s.db.cambiarEstado(id, cuerpo.Estado); err != nil {
+	if ticket.AsignadoA == nil || *ticket.AsignadoA != actual.ID {
+		responderError(w, http.StatusForbidden, "no_tomado", "Primero debes tomar el oficio para cambiar su estado.")
+		return
+	}
+	nota := strings.TrimSpace(cuerpo.Nota)
+	if cuerpo.Estado == "en_correccion" && nota == "" {
+		responderError(w, http.StatusBadRequest, "falta_motivo", "Debes indicar el error antes de mandar el oficio a corrección.")
+		return
+	}
+	motivo := ""
+	if cuerpo.Estado == "en_correccion" {
+		motivo = nota
+	}
+	if err := s.db.cambiarEstado(id, cuerpo.Estado, motivo); err != nil {
 		responderError(w, http.StatusInternalServerError, "error_interno", "No se pudo actualizar el estado.")
 		return
 	}
 	detalle := fmt.Sprintf("De %s a %s", ticket.Estado, cuerpo.Estado)
-	if strings.TrimSpace(cuerpo.Nota) != "" {
-		detalle += ". " + strings.TrimSpace(cuerpo.Nota)
+	if nota != "" {
+		detalle += ". " + nota
 	}
 	_ = s.db.registrarBitacora(id, actual.ID, "Cambio de estado", detalle)
 

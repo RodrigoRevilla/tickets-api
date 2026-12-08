@@ -160,6 +160,7 @@ func migrar(db *sql.DB, cfg Config) error {
 		`ALTER TABLE tickets MODIFY COLUMN estado ENUM('abierto','en_revision','resuelto','en_correccion','cerrado') NOT NULL DEFAULT 'abierto'`,
 		`UPDATE tickets SET estado = 'cerrado' WHERE estado = 'resuelto'`,
 		`ALTER TABLE tickets MODIFY COLUMN estado ENUM('abierto','en_revision','en_correccion','cerrado') NOT NULL DEFAULT 'abierto'`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS motivo_correccion TEXT NULL`,
 		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS recepcion ENUM('pendiente','recibido') NOT NULL DEFAULT 'pendiente'`,
 		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS recibido_en DATETIME NULL`,
 		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS recibido_por BIGINT UNSIGNED NULL`,

@@ -188,6 +188,7 @@ SELECT t.id, t.folio, t.tipo_id, tt.nombre, tt.clave, t.asunto,
        t.area, COALESCE(t.curp, ''),
        t.creado_en, t.actualizado_en,
        t.recepcion, t.recibido_en, COALESCE(rec.nombre, ''),
+       COALESCE(t.motivo_correccion, ''),
        (SELECT COUNT(*) FROM archivos a WHERE a.ticket_id = t.id) AS total_archivos
 FROM tickets t
 JOIN tipos_tramite tt ON tt.id = t.tipo_id
@@ -207,6 +208,7 @@ func escanearTicket(sc interface{ Scan(...interface{}) error }) (Ticket, error) 
 		&t.Area, &t.Curp,
 		&t.CreadoEn, &t.ActualizadoEn,
 		&t.Recepcion, &recibidoEn, &t.RecibidoPorNombre,
+		&t.MotivoCorreccion,
 		&t.TotalArchivos)
 	if err != nil {
 		return t, err
@@ -386,8 +388,8 @@ func (s *sqlDB) tocarTicket(ticketID int64) error {
 	return err
 }
 
-func (s *sqlDB) cambiarEstado(ticketID int64, estado string) error {
-	_, err := s.db.Exec(`UPDATE tickets SET estado = ? WHERE id = ?`, estado, ticketID)
+func (s *sqlDB) cambiarEstado(ticketID int64, estado, motivo string) error {
+	_, err := s.db.Exec(`UPDATE tickets SET estado = ?, motivo_correccion = ? WHERE id = ?`, estado, motivo, ticketID)
 	return err
 }
 
