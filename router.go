@@ -51,6 +51,11 @@ func (s *Servidor) rutas() http.Handler {
 				r.Delete("/curp/{id}", s.eliminarTicketHandler)
 				r.Get("/eliminaciones", s.listarEliminacionesHandler)
 
+				r.Get("/entrega/pendientes", s.entregaPendientesHandler)
+				r.Get("/entrega/recibidos", s.entregaRecibidosHandler)
+				r.Post("/entrega/recibir", s.entregaRecibirHandler)
+				r.Post("/entrega/{id}/deshacer", s.entregaDeshacerHandler)
+
 				r.Get("/oficialias", s.listarOficialiasHandler)
 				r.Post("/oficialias", s.crearOficialiaHandler)
 

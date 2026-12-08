@@ -187,22 +187,27 @@ SELECT t.id, t.folio, t.tipo_id, tt.nombre, tt.clave, t.asunto,
        t.asignado_a, COALESCE(asig.nombre, ''),
        t.area, COALESCE(t.curp, ''),
        t.creado_en, t.actualizado_en,
+       t.recepcion, t.recibido_en, COALESCE(rec.nombre, ''),
        (SELECT COUNT(*) FROM archivos a WHERE a.ticket_id = t.id) AS total_archivos
 FROM tickets t
 JOIN tipos_tramite tt ON tt.id = t.tipo_id
 JOIN usuarios u ON u.id = t.creado_por
 LEFT JOIN oficialias o ON o.id = t.oficialia_id
-LEFT JOIN usuarios asig ON asig.id = t.asignado_a`
+LEFT JOIN usuarios asig ON asig.id = t.asignado_a
+LEFT JOIN usuarios rec ON rec.id = t.recibido_por`
 
 func escanearTicket(sc interface{ Scan(...interface{}) error }) (Ticket, error) {
 	var t Ticket
 	var clave string
 	var ofID, asigID sql.NullInt64
+	var recibidoEn sql.NullTime
 	err := sc.Scan(&t.ID, &t.Folio, &t.TipoID, &t.TipoNombre, &clave, &t.Asunto,
 		&t.Cadena1, &t.Cadena2, &t.Estado, &t.CreadoPorID, &t.CreadoPorNombre,
 		&ofID, &t.OficialiaNombre, &asigID, &t.AsignadoNombre,
 		&t.Area, &t.Curp,
-		&t.CreadoEn, &t.ActualizadoEn, &t.TotalArchivos)
+		&t.CreadoEn, &t.ActualizadoEn,
+		&t.Recepcion, &recibidoEn, &t.RecibidoPorNombre,
+		&t.TotalArchivos)
 	if err != nil {
 		return t, err
 	}
@@ -213,6 +218,10 @@ func escanearTicket(sc interface{ Scan(...interface{}) error }) (Ticket, error) 
 	if asigID.Valid {
 		v := asigID.Int64
 		t.AsignadoA = &v
+	}
+	if recibidoEn.Valid {
+		v := recibidoEn.Time
+		t.RecibidoEn = &v
 	}
 	t.CadenasRequeridas = cadenasDeClave(clave)
 	return t, nil
@@ -537,4 +546,63 @@ func (s *sqlDB) listarEliminaciones(q string, pagina, porPagina int) ([]Eliminac
 func (s *sqlDB) eliminarTicket(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM tickets WHERE id = ?`, id)
 	return err
+}
+
+func (s *sqlDB) listarEntrega(recepcion, q string, oficialiaID int64) ([]Ticket, error) {
+	condiciones := []string{"t.area = 'normal'", "t.estado = 'cerrado'", "t.recepcion = ?"}
+	args := []interface{}{recepcion}
+	if q != "" {
+		condiciones = append(condiciones, "(t.folio LIKE ? OR t.asunto LIKE ?)")
+		like := "%" + q + "%"
+		args = append(args, like, like)
+	}
+	if oficialiaID > 0 {
+		condiciones = append(condiciones, "t.oficialia_id = ?")
+		args = append(args, oficialiaID)
+	}
+	where := " WHERE " + strings.Join(condiciones, " AND ")
+	orden := " ORDER BY (o.nombre IS NULL), o.nombre, t.folio"
+	if recepcion == "recibido" {
+		orden = " ORDER BY t.recibido_en DESC"
+	}
+	filas, err := s.db.Query(selectTicket+where+orden, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer filas.Close()
+	tickets := []Ticket{}
+	for filas.Next() {
+		t, err := escanearTicket(filas)
+		if err != nil {
+			return nil, err
+		}
+		tickets = append(tickets, t)
+	}
+	return tickets, filas.Err()
+}
+
+func (s *sqlDB) marcarRecibido(ticketID, userID int64) (bool, error) {
+	res, err := s.db.Exec(
+		`UPDATE tickets SET recepcion = 'recibido', recibido_en = NOW(), recibido_por = ?
+		 WHERE id = ? AND area = 'normal' AND estado = 'cerrado' AND recepcion = 'pendiente'`,
+		userID, ticketID,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func (s *sqlDB) desmarcarRecibido(ticketID int64) (bool, error) {
+	res, err := s.db.Exec(
+		`UPDATE tickets SET recepcion = 'pendiente', recibido_en = NULL, recibido_por = NULL
+		 WHERE id = ? AND area = 'normal' AND recepcion = 'recibido'`,
+		ticketID,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }

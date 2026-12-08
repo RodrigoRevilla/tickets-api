@@ -55,9 +55,19 @@ type Ticket struct {
 	CadenasRequeridas int       `json:"cadenasRequeridas"`
 	Area              string    `json:"area"`
 	Curp              string    `json:"curp"`
-	CreadoEn          time.Time `json:"creadoEn"`
-	ActualizadoEn     time.Time `json:"actualizadoEn"`
-	TotalArchivos     int       `json:"totalArchivos"`
+	CreadoEn          time.Time  `json:"creadoEn"`
+	ActualizadoEn     time.Time  `json:"actualizadoEn"`
+	TotalArchivos     int        `json:"totalArchivos"`
+	Recepcion         string     `json:"recepcion"`
+	RecibidoEn        *time.Time `json:"recibidoEn"`
+	RecibidoPorNombre string     `json:"recibidoPorNombre"`
+}
+
+type GrupoEntrega struct {
+	OficialiaID     *int64   `json:"oficialiaId"`
+	OficialiaNombre string   `json:"oficialiaNombre"`
+	Total           int      `json:"total"`
+	Tickets         []Ticket `json:"tickets"`
 }
 
 type Archivo struct {
