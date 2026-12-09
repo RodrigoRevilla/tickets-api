@@ -554,9 +554,9 @@ func (s *sqlDB) listarEntrega(recepcion, q string, oficialiaID int64) ([]Ticket,
 	condiciones := []string{"t.area = 'normal'", "t.estado = 'cerrado'", "t.recepcion = ?"}
 	args := []interface{}{recepcion}
 	if q != "" {
-		condiciones = append(condiciones, "(t.folio LIKE ? OR t.asunto LIKE ?)")
+		condiciones = append(condiciones, "(t.folio LIKE ? OR t.asunto LIKE ? OR o.nombre LIKE ?)")
 		like := "%" + q + "%"
-		args = append(args, like, like)
+		args = append(args, like, like, like)
 	}
 	if oficialiaID > 0 {
 		condiciones = append(condiciones, "t.oficialia_id = ?")

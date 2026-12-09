@@ -53,6 +53,10 @@ func validarCadenas(requeridas int, c1, c2 string) (*string, *string, string) {
 
 func (s *Servidor) listarTicketsHandler(w http.ResponseWriter, r *http.Request) {
 	actual := usuarioDeContexto(r)
+	if actual.Rol == "curp" {
+		responderError(w, http.StatusForbidden, "acceso_denegado", "Tu perfil no tiene acceso a los oficios.")
+		return
+	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	tipoID, _ := strconv.ParseInt(r.URL.Query().Get("tipoId"), 10, 64)
 	estado := r.URL.Query().Get("estado")

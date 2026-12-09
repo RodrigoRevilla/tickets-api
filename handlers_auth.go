@@ -3,11 +3,84 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 )
 
+const (
+	loginMaxFallos    = 10
+	loginVentana      = 5 * time.Minute
+	loginBloqueoTotal = 10 * time.Minute
+)
+
+type intentoLogin struct {
+	fallos       int
+	ventana      time.Time
+	bloqueoHasta time.Time
+}
+
+var (
+	intentosMu sync.Mutex
+	intentos   = map[string]*intentoLogin{}
+	// Hash señuelo para igualar el tiempo de respuesta cuando el usuario no existe.
+	hashSenuelo, _ = hashearPassword("senuelo-no-se-usa-para-iniciar-sesion")
+)
+
+func claveIntento(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func loginBloqueado(clave string) (bool, time.Duration) {
+	intentosMu.Lock()
+	defer intentosMu.Unlock()
+	it := intentos[clave]
+	if it == nil {
+		return false, 0
+	}
+	if time.Now().Before(it.bloqueoHasta) {
+		return true, time.Until(it.bloqueoHasta)
+	}
+	return false, 0
+}
+
+func registrarFalloLogin(clave string) {
+	intentosMu.Lock()
+	defer intentosMu.Unlock()
+	ahora := time.Now()
+	it := intentos[clave]
+	if it == nil || ahora.After(it.ventana) {
+		it = &intentoLogin{ventana: ahora.Add(loginVentana)}
+		intentos[clave] = it
+	}
+	it.fallos++
+	if it.fallos >= loginMaxFallos {
+		it.bloqueoHasta = ahora.Add(loginBloqueoTotal)
+		it.fallos = 0
+		it.ventana = ahora.Add(loginVentana)
+	}
+}
+
+func limpiarIntentos(clave string) {
+	intentosMu.Lock()
+	defer intentosMu.Unlock()
+	delete(intentos, clave)
+}
+
 func (s *Servidor) login(w http.ResponseWriter, r *http.Request) {
+	clave := claveIntento(r)
+	if bloqueado, falta := loginBloqueado(clave); bloqueado {
+		responderError(w, http.StatusTooManyRequests, "demasiados_intentos",
+			fmt.Sprintf("Demasiados intentos fallidos. Espera %d minutos e inténtalo de nuevo.", int(falta.Minutes())+1))
+		return
+	}
 	var cuerpo struct {
 		Usuario  string `json:"usuario"`
 		Password string `json:"password"`
@@ -23,18 +96,26 @@ func (s *Servidor) login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	usuario, hash, err := s.db.usuarioPorNombre(cuerpo.Usuario)
-	if err == sql.ErrNoRows || !verificarPassword(cuerpo.Password, hash) {
-		responderError(w, http.StatusUnauthorized, "credenciales_invalidas", "Usuario o contraseña incorrectos.")
-		return
-	}
-	if err != nil {
+	if err != nil && err != sql.ErrNoRows {
 		responderError(w, http.StatusInternalServerError, "error_interno", "No se pudo procesar el inicio de sesión.")
 		return
 	}
+	hashParaComparar := hash
+	if err == sql.ErrNoRows || hashParaComparar == "" {
+		hashParaComparar = hashSenuelo
+	}
+	passwordOk := verificarPassword(cuerpo.Password, hashParaComparar)
+	if err == sql.ErrNoRows || !passwordOk {
+		registrarFalloLogin(clave)
+		responderError(w, http.StatusUnauthorized, "credenciales_invalidas", "Usuario o contraseña incorrectos.")
+		return
+	}
 	if !usuario.Activo {
+		registrarFalloLogin(clave)
 		responderError(w, http.StatusForbidden, "usuario_inactivo", "La cuenta está deshabilitada.")
 		return
 	}
+	limpiarIntentos(clave)
 
 	token, err := generarToken(s.cfg, usuario)
 	if err != nil {
